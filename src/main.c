@@ -39,9 +39,6 @@ extern int rcar_canfd_poll_recv(const struct device *dev, int ch, uint32_t *id, 
 #define PULSE_LOW_US        200U
 #define PULSE_USEC_PER_SEC  1000000U
 #define OUTPUT_UPDATE_MS    1U
-#define DEBUG_PRINT_MS      1000U
-#define ANSI_HOME           "\x1b[H"
-#define ANSI_CLEAR_EOL      "\x1b[K"
 
 BUILD_ASSERT(PULSE_MAX_FREQ_HZ > PULSE_MIN_FREQ_HZ);
 BUILD_ASSERT(PULSE_LOW_US < (PULSE_USEC_PER_SEC / PULSE_MAX_FREQ_HZ));
@@ -248,14 +245,13 @@ static void led_set_raw(enum led_index pin, bool on)
 
 static void led_set_logged(enum led_index pin, bool on, const char *reason)
 {
-    ARG_UNUSED(reason);
+    if (led_output_state[pin] != on) {
+        printk("gpio: %s=%s (gpio2.%u, %s)\n",
+               led_names[pin], on ? "ON" : "OFF",
+               pins[pin].pin, reason);
+    }
 
     led_set_raw(pin, on);
-}
-
-static void led_toggle_logged(enum led_index pin, const char *reason)
-{
-    led_set_logged(pin, !led_output_state[pin], reason);
 }
 
 static struct pulse_output speed_pulse = {
@@ -320,7 +316,7 @@ static void pulse_output_set_percent(struct pulse_output *pulse, struct k_timer 
     pulse->high_us = high_us;
     pulse->on = false;
     pulse->enabled = true;
-    led_set_raw(pulse->pin, false);
+    led_set_logged(pulse->pin, false, "pulse-update");
     k_timer_start(timer, K_NO_WAIT, K_NO_WAIT);
 }
 
@@ -445,74 +441,11 @@ static void can_rx_task(void *arg1, void *arg2, void *arg3)
     }
 }
 
-static void print_debug_status(struct debug_stats *prev)
-{
-    struct vehicle_state snapshot;
-    struct debug_stats stats;
-    bool seat_belt_open;
-    uint32_t error_count;
-    const char *turn_text;
-    bool fault_printed = false;
-
-    k_mutex_lock(&state_lock, K_FOREVER);
-    snapshot = state;
-    stats = debug_stats;
-    k_mutex_unlock(&state_lock);
-
-    seat_belt_open =
-        !snapshot.left_seat_belt_fastened || !snapshot.right_seat_belt_fastened;
-    error_count = stats.rx_unknown + stats.rx_bad_len;
-
-    if (snapshot.left_turn && snapshot.right_turn) {
-        turn_text = "Left|Right";
-    } else if (snapshot.left_turn) {
-        turn_text = "Left";
-    } else if (snapshot.right_turn) {
-        turn_text = "Right";
-    } else {
-        turn_text = "";
-    }
-
-    printk(ANSI_HOME);
-    printk(ANSI_CLEAR_EOL "\n" ANSI_CLEAR_EOL "\n" ANSI_CLEAR_EOL "\n"
-           ANSI_CLEAR_EOL "\n" ANSI_CLEAR_EOL "\n" ANSI_HOME);
-    printk("[Rx]: %u err=%u [Last: %u:", stats.rx_total, error_count, stats.last_id);
-    for (uint8_t i = 0U; (i < stats.last_len) && (i < ARRAY_SIZE(stats.last_data)); ++i) {
-        printk(" %02x", stats.last_data[i]);
-    }
-    printk("]" ANSI_CLEAR_EOL "\n");
-    printk("Speed = %u km/h" ANSI_CLEAR_EOL "\n", snapshot.speed_kmh);
-    printk("Engine = %u rpm" ANSI_CLEAR_EOL "\n", snapshot.engine_rpm);
-    printk("Turn = %s" ANSI_CLEAR_EOL "\n", turn_text);
-    printk("fault =");
-    if (snapshot.eps_fault) {
-        printk("%sEPS", fault_printed ? "|" : " ");
-        fault_printed = true;
-    }
-    if (snapshot.abs_fault) {
-        printk("%sABS", fault_printed ? "|" : " ");
-        fault_printed = true;
-    }
-    if (snapshot.motor_fault) {
-        printk("%sMotor", fault_printed ? "|" : " ");
-        fault_printed = true;
-    }
-    if (seat_belt_open) {
-        printk("%sBelt", fault_printed ? "|" : " ");
-    }
-    printk(ANSI_CLEAR_EOL "\n");
-    printk(ANSI_CLEAR_EOL);
-
-    *prev = stats;
-}
-
 K_THREAD_DEFINE(led_tid, 2048, led_task, NULL, NULL, NULL, 7, 0, 0);
 K_THREAD_DEFINE(can_rx_tid, 2048, can_rx_task, NULL, NULL, NULL, 5, 0, 0);
 
 int main(void)
 {
-    struct debug_stats prev = {0};
-
     if (init_condition_check()) {
         printk("Invalid condition\n");
         return -1;
@@ -522,9 +455,6 @@ int main(void)
         k_sem_give(&app_ready);
     }
 
-    for (;;) {
-        k_sleep(K_MSEC(DEBUG_PRINT_MS));
-        print_debug_status(&prev);
-        //led_toggle_logged(LED_B, "debug-toggle");
-    }
+    k_sleep(K_FOREVER);
+    return 0;
 }
